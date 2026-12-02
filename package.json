@@ -1,0 +1,26 @@
+{
+  "name": "studytube-ai-extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "YouTube Study Video Quality & Recommendation Extension using 2-stage hybrid scoring (Engagement Metrics + Local Ollama / In-Browser WebLLM)",
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "dev:firefox": "wxt -b firefox",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "typecheck": "wxt prepare && tsc --noEmit",
+    "test": "wxt prepare && vitest run",
+    "test:watch": "vitest",
+    "postinstall": "wxt prepare"
+  },
+  "dependencies": {
+    "@mlc-ai/web-llm": "^0.2.89"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.9",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2",
+    "wxt": "^0.21.5"
+  }
+}

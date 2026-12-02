@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StudyTube AI</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="popup-container">
+      <header class="popup-header">
+        <div>
+          <h1>StudyTube AI</h1>
+          <p class="subtitle">Local-first YouTube study video scorer</p>
+        </div>
+        <span id="engine-status-pill" class="status-pill status-checking">Checking...</span>
+      </header>
+
+      <section id="cors-warning-box" class="alert-box" hidden>
+        <strong>Ollama CORS blocked (403)</strong>
+        <p>
+          Allow extension origin in Ollama, then restart Ollama:
+          <code>OLLAMA_ORIGINS="*" ollama serve</code>
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>YouTube Data API v3 Key</h2>
+        <p class="help-text">
+          Stored locally in Chrome storage. Required to fetch video stats and top 50 comments.
+        </p>
+        <div class="input-row">
+          <input
+            id="api-key-input"
+            type="password"
+            placeholder="AIzaSy..."
+            autocomplete="off"
+          />
+          <button id="toggle-key-btn" type="button" class="btn-secondary">Show</button>
+        </div>
+        <div class="settings-row">
+          <label for="candidates-select">Top candidates for AI:</label>
+          <select id="candidates-select">
+            <option value="3">Top 3</option>
+            <option value="4" selected>Top 4</option>
+            <option value="5">Top 5</option>
+          </select>
+        </div>
+        <label class="checkbox-row">
+          <input id="auto-analyze-checkbox" type="checkbox" checked />
+          <span>Auto-analyze YouTube search results</span>
+        </label>
+        <div class="button-row">
+          <button id="save-settings-btn" type="button" class="btn-primary">Save Settings</button>
+          <span id="save-feedback" class="feedback-text"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>AI Engine Diagnostics</h2>
+        <dl class="diag-list">
+          <div>
+            <dt>Local Ollama (11434)</dt>
+            <dd id="diag-ollama">Checking...</dd>
+          </div>
+          <div>
+            <dt>In-Browser WebLLM</dt>
+            <dd id="diag-webllm">Checking...</dd>
+          </div>
+          <div>
+            <dt>Cached Video Scores (7d TTL)</dt>
+            <dd id="diag-cache">0</dd>
+          </div>
+        </dl>
+      </section>
+
+      <footer class="actions-footer">
+        <button id="rescan-btn" type="button" class="btn-secondary">Re-scan Current Page</button>
+        <button id="clear-cache-btn" type="button" class="btn-danger">Clear Score Cache</button>
+      </footer>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

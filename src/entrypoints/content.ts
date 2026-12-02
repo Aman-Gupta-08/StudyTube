@@ -1,0 +1,239 @@
+import { defineContentScript } from 'wxt/utils/define-content-script';
+import '../styles/content.css';
+import type {
+  AnalyzeSearchVideosMessage,
+  AnalyzeSearchVideosResponse,
+  EvaluatedVideoRecord,
+  RuntimeMessage,
+  SearchVideoInput,
+} from '../types';
+import {
+  BADGE_ATTR,
+  PROGRESS_BANNER_ID,
+  createEvaluatedBadgeElement,
+  createLoadingBadgeElement,
+  createSetupNoticeElement,
+  extractVideoTitleFromCard,
+  extractYouTubeVideoIdFromCard,
+  injectBadgeIntoCard,
+} from '../utils/dom-helpers';
+
+const DEBOUNCE_MS = 300;
+const MAX_SEARCH_CARDS = 20;
+
+export default defineContentScript({
+  matches: ['https://www.youtube.com/*'],
+  runAt: 'document_idle',
+
+  main() {
+    let scanTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeSearchKey = '';
+    const evaluatedByVideoId = new Map<string, EvaluatedVideoRecord>();
+    const requestedVideoIds = new Set<string>();
+    const cardByVideoId = new Map<string, Element>();
+
+    function isSearchResultsPage(): boolean {
+      return (
+        window.location.pathname === '/results' &&
+        new URLSearchParams(window.location.search).has('search_query')
+      );
+    }
+
+    function getCurrentSearchKey(): string {
+      return `${window.location.pathname}${window.location.search}`;
+    }
+
+    function clearInjectedUi(): void {
+      document.querySelectorAll(`[${BADGE_ATTR}]`).forEach((el) => el.remove());
+      document.getElementById(PROGRESS_BANNER_ID)?.remove();
+      evaluatedByVideoId.clear();
+      requestedVideoIds.clear();
+      cardByVideoId.clear();
+    }
+
+    function upsertNoticeBanner(text: string): void {
+      const container =
+        document.querySelector('ytd-search #contents') ??
+        document.querySelector('ytd-two-column-search-results-renderer #primary');
+      if (!container) return;
+
+      const existing = document.getElementById(PROGRESS_BANNER_ID);
+      const next = createSetupNoticeElement(text);
+      if (existing) {
+        existing.replaceWith(next);
+      } else {
+        container.prepend(next);
+      }
+    }
+
+    function removeNoticeBanner(): void {
+      document.getElementById(PROGRESS_BANNER_ID)?.remove();
+    }
+
+    function renderRecord(videoId: string, record: EvaluatedVideoRecord): void {
+      evaluatedByVideoId.set(videoId, record);
+      const card = cardByVideoId.get(videoId);
+      if (card && card.isConnected) {
+        injectBadgeIntoCard(card, createEvaluatedBadgeElement(record));
+      }
+    }
+
+    async function scanSearchResults(forceRescan = false): Promise<void> {
+      if (!isSearchResultsPage()) {
+        return;
+      }
+
+      const currentKey = getCurrentSearchKey();
+      if (forceRescan || currentKey !== activeSearchKey) {
+        activeSearchKey = currentKey;
+        clearInjectedUi();
+      }
+
+      const cards = Array.from(document.querySelectorAll('ytd-video-renderer')).slice(
+        0,
+        MAX_SEARCH_CARDS,
+      );
+
+      const newVideos: SearchVideoInput[] = [];
+      for (const card of cards) {
+        const videoId = extractYouTubeVideoIdFromCard(card);
+        if (!videoId) continue;
+
+        cardByVideoId.set(videoId, card);
+
+        const cached = evaluatedByVideoId.get(videoId);
+        if (cached) {
+          if (!card.querySelector(`[${BADGE_ATTR}]`)) {
+            injectBadgeIntoCard(card, createEvaluatedBadgeElement(cached));
+          }
+          continue;
+        }
+
+        if (!requestedVideoIds.has(videoId)) {
+          requestedVideoIds.add(videoId);
+          newVideos.push({
+            videoId,
+            title: extractVideoTitleFromCard(card),
+          });
+        }
+      }
+
+      if (newVideos.length === 0) {
+        return;
+      }
+
+      const payload: AnalyzeSearchVideosMessage = {
+        type: 'ANALYZE_SEARCH_VIDEOS',
+        videos: newVideos,
+      };
+
+      try {
+        const response = (await chrome.runtime.sendMessage(
+          payload,
+        )) as AnalyzeSearchVideosResponse;
+
+        if (!response) return;
+
+        // If the user navigated away while waiting, ignore stale results
+        if (getCurrentSearchKey() !== activeSearchKey) {
+          return;
+        }
+
+        removeNoticeBanner();
+
+        if (response.results) {
+          for (const [videoId, record] of Object.entries(response.results)) {
+            renderRecord(videoId, record);
+          }
+        }
+
+        // Remove any lingering loading badges on candidates that were skipped or failed
+        document.querySelectorAll(`[${BADGE_ATTR}]`).forEach((el) => {
+          if (el.classList.contains('studytube-tier-loading')) {
+            const vid = el.getAttribute(BADGE_ATTR);
+            if (!vid || !evaluatedByVideoId.has(vid)) {
+              el.remove();
+            }
+          }
+        });
+
+        if (!response.success && response.errorCode === 'MISSING_API_KEY') {
+          upsertNoticeBanner(
+            'Add your free YouTube Data API v3 key in the StudyTube AI popup to enable AI ranking.',
+          );
+        } else if (!response.success && response.errorCode === 'YOUTUBE_API_ERROR') {
+          upsertNoticeBanner(
+            `YouTube API notice: ${response.errorMessage ?? 'Unable to fetch video stats.'}`,
+          );
+        }
+      } catch {
+        // Never block YouTube rendering
+      }
+    }
+
+    function scheduleScan(): void {
+      if (scanTimer) {
+        clearTimeout(scanTimer);
+      }
+      scanTimer = setTimeout(() => {
+        void scanSearchResults(false);
+      }, DEBOUNCE_MS);
+    }
+
+    chrome.runtime.onMessage.addListener((message: RuntimeMessage) => {
+      if (!message || typeof message !== 'object' || !('type' in message)) {
+        return;
+      }
+
+      if (message.type === 'CANDIDATE_STATUS') {
+        for (const videoId of message.candidateIds) {
+          if (evaluatedByVideoId.has(videoId)) continue;
+          const card = cardByVideoId.get(videoId);
+          if (card && card.isConnected) {
+            injectBadgeIntoCard(card, createLoadingBadgeElement(videoId));
+          }
+        }
+      } else if (message.type === 'WEBLLM_PROGRESS') {
+        if (!isSearchResultsPage()) return;
+        const pct = Math.max(0, Math.min(100, Math.round(message.progress * 100)));
+        if (pct >= 100) {
+          removeNoticeBanner();
+        } else {
+          upsertNoticeBanner(`One-time AI setup: ${pct}% (${message.text})`);
+        }
+      } else if (message.type === 'RESCAN_ACTIVE_TAB') {
+        void scanSearchResults(true);
+      }
+    });
+
+    const observer = new MutationObserver(() => {
+      if (isSearchResultsPage()) {
+        scheduleScan();
+      }
+    });
+
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+    });
+
+    window.addEventListener('yt-navigate-finish', () => {
+      if (isSearchResultsPage()) {
+        scheduleScan();
+      } else {
+        activeSearchKey = '';
+        clearInjectedUi();
+      }
+    });
+
+    window.addEventListener('popstate', () => {
+      if (isSearchResultsPage()) {
+        scheduleScan();
+      }
+    });
+
+    if (isSearchResultsPage()) {
+      scheduleScan();
+    }
+  },
+});
