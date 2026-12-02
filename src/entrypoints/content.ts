@@ -19,7 +19,7 @@ import {
 } from '../utils/dom-helpers';
 
 const DEBOUNCE_MS = 300;
-const MAX_SEARCH_CARDS = 20;
+const MAX_SEARCH_CARDS = 15;
 
 export default defineContentScript({
   matches: ['https://www.youtube.com/*'],
@@ -196,10 +196,20 @@ export default defineContentScript({
       } else if (message.type === 'WEBLLM_PROGRESS') {
         if (!isSearchResultsPage()) return;
         const pct = Math.max(0, Math.min(100, Math.round(message.progress * 100)));
+        const loadingLabels = document.querySelectorAll<HTMLElement>(
+          '.studytube-tier-loading .studytube-pill-text',
+        );
         if (pct >= 100) {
           removeNoticeBanner();
+          loadingLabels.forEach((el) => {
+            el.textContent = 'Analyzing top comments...';
+          });
         } else {
-          upsertNoticeBanner(`One-time AI setup: ${pct}% (${message.text})`);
+          const setupText = `One-time AI setup: ${pct}%...`;
+          upsertNoticeBanner(`${setupText} (${message.text})`);
+          loadingLabels.forEach((el) => {
+            el.textContent = setupText;
+          });
         }
       } else if (message.type === 'RESCAN_ACTIVE_TAB') {
         void scanSearchResults(true);

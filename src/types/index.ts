@@ -66,22 +66,28 @@ export interface AnalyzeSearchVideosResponse {
 
 export interface OffscreenWebLLMInferMessage {
   target: 'offscreen-webllm';
-  type: 'INFER';
-  modelId: string;
+  type: 'INFER' | 'OFFSCREEN_WEBLLM_INFER';
+  modelId?: string;
   prompt: string;
 }
 
 export interface OffscreenWebLLMStatusMessage {
   target: 'offscreen-webllm';
   type: 'STATUS';
-  modelId: string;
+  modelId?: string;
 }
+
+export type OffscreenWebLLMErrorCode =
+  | 'WEBGPU_UNSUPPORTED'
+  | 'INFERENCE_ERROR'
+  | 'PARSE_ERROR';
 
 export interface OffscreenWebLLMInferResponse {
   success: boolean;
   data?: AIAnalysisResult;
   modelName?: string;
-  errorCode?: 'WEBGPU_UNSUPPORTED' | 'INFERENCE_ERROR' | 'PARSE_ERROR';
+  error?: OffscreenWebLLMErrorCode;
+  errorCode?: OffscreenWebLLMErrorCode;
   errorMessage?: string;
 }
 

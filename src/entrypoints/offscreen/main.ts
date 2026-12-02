@@ -5,13 +5,16 @@ import {
   type MLCEngineInterface,
 } from '@mlc-ai/web-llm';
 import { parseAndValidateAIResponse } from '../../core/prompt-builder';
-import type {
-  OffscreenWebLLMInferMessage,
-  OffscreenWebLLMInferResponse,
-  OffscreenWebLLMStatusMessage,
-  OffscreenWebLLMStatusResponse,
-  WebLLMProgressMessage,
+import {
+  DEFAULT_EXTENSION_SETTINGS,
+  type OffscreenWebLLMInferMessage,
+  type OffscreenWebLLMInferResponse,
+  type OffscreenWebLLMStatusMessage,
+  type OffscreenWebLLMStatusResponse,
+  type WebLLMProgressMessage,
 } from '../../types';
+
+const DEFAULT_WEBLLM_MODEL = DEFAULT_EXTENSION_SETTINGS.preferredWebLLMModel;
 
 let engine: MLCEngineInterface | null = null;
 let loadedModelId: string | null = null;
@@ -78,13 +81,16 @@ async function handleInfer(
   if (!gpuSupported) {
     return {
       success: false,
+      error: 'WEBGPU_UNSUPPORTED',
       errorCode: 'WEBGPU_UNSUPPORTED',
       errorMessage: 'WebGPU is not available in this browser or hardware environment.',
     };
   }
 
+  const modelId = message.modelId?.trim() || DEFAULT_WEBLLM_MODEL;
+
   try {
-    const activeEngine = await getOrCreateEngine(message.modelId);
+    const activeEngine = await getOrCreateEngine(modelId);
     const completion = await activeEngine.chat.completions.create({
       messages: [
         {
@@ -107,11 +113,12 @@ async function handleInfer(
     return {
       success: true,
       data: parsed,
-      modelName: message.modelId,
+      modelName: modelId,
     };
   } catch (err) {
     return {
       success: false,
+      error: 'INFERENCE_ERROR',
       errorCode: 'INFERENCE_ERROR',
       errorMessage: err instanceof Error ? err.message : String(err),
     };
@@ -121,17 +128,18 @@ async function handleInfer(
 async function handleStatus(
   message: OffscreenWebLLMStatusMessage,
 ): Promise<OffscreenWebLLMStatusResponse> {
+  const modelId = message.modelId?.trim() || DEFAULT_WEBLLM_MODEL;
   const webgpuSupported = await isWebGPUSupported();
   let cachedInBrowser = false;
   try {
-    cachedInBrowser = await hasModelInCache(message.modelId);
+    cachedInBrowser = await hasModelInCache(modelId);
   } catch {
     cachedInBrowser = false;
   }
   return {
     webgpuSupported,
     cachedInBrowser,
-    loaded: engine !== null && loadedModelId === message.modelId,
+    loaded: engine !== null && loadedModelId === modelId,
   };
 }
 
@@ -145,7 +153,7 @@ chrome.runtime.onMessage.addListener(
       return false;
     }
 
-    if (message.type === 'INFER') {
+    if (message.type === 'INFER' || message.type === 'OFFSCREEN_WEBLLM_INFER') {
       void handleInfer(message).then(sendResponse);
       return true;
     }

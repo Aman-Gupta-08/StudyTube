@@ -65,13 +65,16 @@ export function extractVideoTitleFromCard(card: Element): string {
   return titleEl?.textContent?.replace(/\s+/g, ' ').trim() || 'YouTube Video';
 }
 
-export function createLoadingBadgeElement(videoId: string): HTMLElement {
+export function createLoadingBadgeElement(
+  videoId: string,
+  labelText: string = 'Analyzing top comments...',
+): HTMLElement {
   const root = createEl('div', 'studytube-badge-wrapper studytube-tier-loading');
   root.setAttribute(BADGE_ATTR, videoId);
 
   const pill = createEl('div', 'studytube-badge-pill studytube-pulse');
   const dot = createEl('span', 'studytube-spinner');
-  const label = createEl('span', 'studytube-pill-text', 'Analyzing top comments...');
+  const label = createEl('span', 'studytube-pill-text', labelText);
   pill.append(dot, label);
   root.appendChild(pill);
   return root;
@@ -101,7 +104,7 @@ export function createEvaluatedBadgeElement(record: EvaluatedVideoRecord): HTMLE
       ? 'Ollama'
       : record.engineUsed === 'webllm'
         ? 'WebLLM'
-        : 'Metrics',
+        : 'Metrics Only',
   );
   const caret = createEl('span', 'studytube-caret', '▾');
   pill.append(pillText, engineTag, caret);

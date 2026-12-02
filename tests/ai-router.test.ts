@@ -3,6 +3,7 @@ import {
   OllamaCorsError,
   evaluateCandidateWithRouter,
   probeOllama,
+  probeOllamaModel,
 } from '../src/core/ai-router';
 
 describe('Local-first AI router fallback chain (Ollama -> WebLLM -> Metrics Only)', () => {
@@ -104,5 +105,22 @@ describe('Local-first AI router fallback chain (Ollama -> WebLLM -> Metrics Only
       throw new Error('ECONNREFUSED');
     }, 500);
     expect(networkErr).toEqual({ available: false, corsBlocked: false, model: null });
+  });
+
+  it('probeOllamaModel returns model name on 200 and null on 403/errors', async () => {
+    const model = await probeOllamaModel(
+      async () =>
+        new Response(JSON.stringify({ models: [{ name: 'qwen2.5:3b' }] }), {
+          status: 200,
+        }),
+      1000,
+    );
+    expect(model).toBe('qwen2.5:3b');
+
+    const corsNull = await probeOllamaModel(
+      async () => new Response('Forbidden', { status: 403 }),
+      1000,
+    );
+    expect(corsNull).toBeNull();
   });
 });

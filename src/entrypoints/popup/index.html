@@ -16,11 +16,15 @@
         <span id="engine-status-pill" class="status-pill status-checking">Checking...</span>
       </header>
 
+      <section id="missing-key-banner" class="info-box" hidden>
+        Add free YouTube Data API key to enable AI ranking.
+      </section>
+
       <section id="cors-warning-box" class="alert-box" hidden>
         <strong>Ollama CORS blocked (403)</strong>
         <p>
-          Allow extension origin in Ollama, then restart Ollama:
-          <code>OLLAMA_ORIGINS="*" ollama serve</code>
+          Allow extension origin in Ollama using
+          <code>OLLAMA_ORIGINS="chrome-extension://*"</code> and restart Ollama.
         </p>
       </section>
 
@@ -52,7 +56,7 @@
         </label>
         <div class="button-row">
           <button id="save-settings-btn" type="button" class="btn-primary">Save Settings</button>
-          <span id="save-feedback" class="feedback-text"></span>
+          <span id="save-feedback" class="feedback-text" aria-live="polite"></span>
         </div>
       </section>
 
@@ -72,11 +76,27 @@
             <dd id="diag-cache">0</dd>
           </div>
         </dl>
+
+        <details id="ollama-cors-tip" class="cors-guide">
+          <summary>Tip: Enable local Ollama CORS (macOS / Linux / Windows)</summary>
+          <div class="cors-commands">
+            <p><strong>macOS</strong> (then restart Ollama app):</p>
+            <code>launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"</code>
+            <p><strong>Linux</strong>:</p>
+            <code>OLLAMA_ORIGINS="chrome-extension://*" ollama serve</code>
+            <p><strong>Windows (PowerShell)</strong>:</p>
+            <code>$env:OLLAMA_ORIGINS="chrome-extension://*"; ollama serve</code>
+          </div>
+        </details>
       </section>
 
       <footer class="actions-footer">
-        <button id="rescan-btn" type="button" class="btn-secondary">Re-scan Current Page</button>
-        <button id="clear-cache-btn" type="button" class="btn-danger">Clear Score Cache</button>
+        <button id="rescan-btn" type="button" class="btn-secondary">
+          Re-scan Current YouTube Tab
+        </button>
+        <button id="clear-cache-btn" type="button" class="btn-danger">
+          Clear Cached Scores
+        </button>
       </footer>
     </main>
     <script type="module" src="./main.ts"></script>

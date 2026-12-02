@@ -90,6 +90,14 @@ export async function probeOllama(
   }
 }
 
+export async function probeOllamaModel(
+  fetcher: typeof fetch = fetch,
+  timeoutMs: number = OLLAMA_PROBE_TIMEOUT_MS,
+): Promise<string | null> {
+  const result = await probeOllama(fetcher, timeoutMs);
+  return result.available ? result.model : null;
+}
+
 export async function inferWithOllama(
   prompt: string,
   modelName: string,

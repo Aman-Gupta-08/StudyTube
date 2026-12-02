@@ -3,6 +3,7 @@ import {
   evaluateCandidateWithRouter,
   inferWithOllama,
   probeOllama,
+  probeOllamaModel as coreProbeOllamaModel,
   type OllamaProbeResult,
 } from '../core/ai-router';
 import {
@@ -37,6 +38,10 @@ const OFFSCREEN_PAGE_PATH = '/offscreen.html';
 let offscreenCreationPromise: Promise<void> | null = null;
 let inferenceQueue: Promise<unknown> = Promise.resolve();
 let lastOllamaCorsBlocked = false;
+
+export async function probeOllamaModel(): Promise<string | null> {
+  return coreProbeOllamaModel();
+}
 
 function enqueueInference<T>(task: () => Promise<T>): Promise<T> {
   const next = inferenceQueue.then(task, task);
@@ -201,26 +206,40 @@ async function handleAnalyzeSearchVideos(
     const newlyEvaluated: Record<string, EvaluatedVideoRecord> = {};
     for (const candidate of topCandidates) {
       const record = await enqueueInference(async () => {
-        const comments = await fetchTop50Comments(candidate.videoId, apiKey);
-        const prompt = buildEvaluationPrompt(candidate, comments);
-        const outcome = await evaluateCandidateWithRouter(
-          {
+        try {
+          const comments = await fetchTop50Comments(candidate.videoId, apiKey);
+          const prompt = buildEvaluationPrompt(candidate, comments);
+          const outcome = await evaluateCandidateWithRouter(
+            {
+              videoId: candidate.videoId,
+              metricScore: candidate.metricScore,
+              prompt,
+              preferredWebLLMModel: settings.preferredWebLLMModel,
+              ollamaProbe,
+            },
+            {
+              inferOllamaFn: (p, m) => inferWithOllama(p, m),
+              inferWebLLMFn: inferWithOffscreenWebLLM,
+            },
+          );
+          if (outcome.ollamaCorsBlocked) {
+            lastOllamaCorsBlocked = true;
+          }
+          await saveCachedVideoRecords([outcome.record]);
+          return outcome.record;
+        } catch {
+          const fallbackRecord: EvaluatedVideoRecord = {
             videoId: candidate.videoId,
+            finalScore: candidate.metricScore,
             metricScore: candidate.metricScore,
-            prompt,
-            preferredWebLLMModel: settings.preferredWebLLMModel,
-            ollamaProbe,
-          },
-          {
-            inferOllamaFn: (p, m) => inferWithOllama(p, m),
-            inferWebLLMFn: inferWithOffscreenWebLLM,
-          },
-        );
-        if (outcome.ollamaCorsBlocked) {
-          lastOllamaCorsBlocked = true;
+            aiResult: null,
+            engineUsed: 'metrics-only',
+            modelName: 'Formula v1',
+            evaluatedAt: Date.now(),
+          };
+          await saveCachedVideoRecords([fallbackRecord]);
+          return fallbackRecord;
         }
-        await saveCachedVideoRecords([outcome.record]);
-        return outcome.record;
       });
       newlyEvaluated[record.videoId] = record;
     }
