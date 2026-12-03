@@ -16,8 +16,8 @@
         <span id="engine-status-pill" class="status-pill status-checking">Checking...</span>
       </header>
 
-      <section id="missing-key-banner" class="info-box" hidden>
-        Add free YouTube Data API key to enable AI ranking.
+      <section id="data-mode-banner" class="mode-box mode-keyless">
+        Mode: Keyless InnerTube (Active)
       </section>
 
       <section id="cors-warning-box" class="alert-box" hidden>
@@ -29,9 +29,13 @@
       </section>
 
       <section class="card">
-        <h2>YouTube Data API v3 Key</h2>
+        <h2>
+          YouTube Data API v3 Key
+          <span class="optional-tag">(Optional Override)</span>
+        </h2>
         <p class="help-text">
-          Stored locally in Chrome storage. Required to fetch video stats and top 50 comments.
+          Leave blank to use built-in Keyless InnerTube mode. Optionally paste a personal API key
+          stored locally in Chrome storage.
         </p>
         <div class="input-row">
           <input

@@ -103,9 +103,20 @@ export interface WebLLMProgressMessage {
   text: string;
 }
 
+export interface CandidateStatusItem {
+  videoId: string;
+  metricScore: number;
+}
+
 export interface CandidateStatusMessage {
   type: 'CANDIDATE_STATUS';
   candidateIds: string[];
+  candidates?: CandidateStatusItem[];
+}
+
+export interface VideoEvaluatedMessage {
+  type: 'VIDEO_EVALUATED';
+  record: EvaluatedVideoRecord;
 }
 
 export interface RescanActiveTabMessage {
@@ -133,5 +144,6 @@ export type RuntimeMessage =
   | OffscreenWebLLMStatusMessage
   | WebLLMProgressMessage
   | CandidateStatusMessage
+  | VideoEvaluatedMessage
   | RescanActiveTabMessage
   | GetEngineDiagnosticsMessage;

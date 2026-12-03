@@ -20,6 +20,8 @@ import {
 
 const DEBOUNCE_MS = 300;
 const MAX_SEARCH_CARDS = 15;
+const SCANNED_ATTR = 'data-studytube-scanned';
+const CARD_SELECTOR = 'ytd-video-renderer, ytd-search yt-lockup-view-model';
 
 export default defineContentScript({
   matches: ['https://www.youtube.com/*'],
@@ -45,6 +47,9 @@ export default defineContentScript({
 
     function clearInjectedUi(): void {
       document.querySelectorAll(`[${BADGE_ATTR}]`).forEach((el) => el.remove());
+      document.querySelectorAll(`[${SCANNED_ATTR}]`).forEach((el) => {
+        el.removeAttribute(SCANNED_ATTR);
+      });
       document.getElementById(PROGRESS_BANNER_ID)?.remove();
       evaluatedByVideoId.clear();
       requestedVideoIds.clear();
@@ -52,9 +57,7 @@ export default defineContentScript({
     }
 
     function upsertNoticeBanner(text: string): void {
-      const container =
-        document.querySelector('ytd-search #contents') ??
-        document.querySelector('ytd-two-column-search-results-renderer #primary');
+      const container = document.body;
       if (!container) return;
 
       const existing = document.getElementById(PROGRESS_BANNER_ID);
@@ -62,7 +65,7 @@ export default defineContentScript({
       if (existing) {
         existing.replaceWith(next);
       } else {
-        container.prepend(next);
+        container.appendChild(next);
       }
     }
 
@@ -89,13 +92,14 @@ export default defineContentScript({
         clearInjectedUi();
       }
 
-      const cards = Array.from(document.querySelectorAll('ytd-video-renderer')).slice(
+      const cards = Array.from(document.querySelectorAll(CARD_SELECTOR)).slice(
         0,
         MAX_SEARCH_CARDS,
       );
 
       const newVideos: SearchVideoInput[] = [];
       for (const card of cards) {
+        card.setAttribute(SCANNED_ATTR, '1');
         const videoId = extractYouTubeVideoIdFromCard(card);
         if (!videoId) continue;
 
@@ -122,6 +126,8 @@ export default defineContentScript({
         return;
       }
 
+      upsertNoticeBanner(`Scanning ${newVideos.length} search results...`);
+
       const payload: AnalyzeSearchVideosMessage = {
         type: 'ANALYZE_SEARCH_VIDEOS',
         videos: newVideos,
@@ -132,14 +138,15 @@ export default defineContentScript({
           payload,
         )) as AnalyzeSearchVideosResponse;
 
-        if (!response) return;
+        if (!response) {
+          removeNoticeBanner();
+          return;
+        }
 
         // If the user navigated away while waiting, ignore stale results
         if (getCurrentSearchKey() !== activeSearchKey) {
           return;
         }
-
-        removeNoticeBanner();
 
         if (response.results) {
           for (const [videoId, record] of Object.entries(response.results)) {
@@ -157,17 +164,27 @@ export default defineContentScript({
           }
         });
 
-        if (!response.success && response.errorCode === 'MISSING_API_KEY') {
+        if (!response.success && response.errorCode === 'YOUTUBE_API_ERROR') {
           upsertNoticeBanner(
-            'Add your free YouTube Data API v3 key in the StudyTube AI popup to enable AI ranking.',
+            `Notice: ${response.errorMessage ?? 'Unable to fetch video stats.'}`,
           );
-        } else if (!response.success && response.errorCode === 'YOUTUBE_API_ERROR') {
-          upsertNoticeBanner(
-            `YouTube API notice: ${response.errorMessage ?? 'Unable to fetch video stats.'}`,
-          );
+        } else if (!response.success && response.errorCode === 'AUTO_ANALYZE_DISABLED') {
+          removeNoticeBanner();
+        } else {
+          const evaluatedCount = Object.keys(response.results ?? {}).length;
+          if (evaluatedCount > 0) {
+            upsertNoticeBanner(`Ranked top ${evaluatedCount} study picks ✓`);
+            setTimeout(() => {
+              if (getCurrentSearchKey() === activeSearchKey) {
+                removeNoticeBanner();
+              }
+            }, 4000);
+          } else {
+            removeNoticeBanner();
+          }
         }
       } catch {
-        // Never block YouTube rendering
+        removeNoticeBanner();
       }
     }
 
@@ -186,13 +203,28 @@ export default defineContentScript({
       }
 
       if (message.type === 'CANDIDATE_STATUS') {
+        const candidateCount = message.candidateIds.length;
+        if (candidateCount > 0) {
+          upsertNoticeBanner(`Analyzing top ${candidateCount} study candidates...`);
+        }
+        const scoreMap = new Map(
+          (message.candidates ?? []).map((item) => [item.videoId, item.metricScore]),
+        );
         for (const videoId of message.candidateIds) {
           if (evaluatedByVideoId.has(videoId)) continue;
           const card = cardByVideoId.get(videoId);
           if (card && card.isConnected) {
-            injectBadgeIntoCard(card, createLoadingBadgeElement(videoId));
+            const metric = scoreMap.get(videoId);
+            const label =
+              typeof metric === 'number'
+                ? `📊 ${metric.toFixed(1)}/10 • Analyzing comments...`
+                : 'Analyzing top comments...';
+            injectBadgeIntoCard(card, createLoadingBadgeElement(videoId, label));
           }
         }
+      } else if (message.type === 'VIDEO_EVALUATED') {
+        if (!isSearchResultsPage()) return;
+        renderRecord(message.record.videoId, message.record);
       } else if (message.type === 'WEBLLM_PROGRESS') {
         if (!isSearchResultsPage()) return;
         const pct = Math.max(0, Math.min(100, Math.round(message.progress * 100)));
@@ -217,7 +249,14 @@ export default defineContentScript({
     });
 
     const observer = new MutationObserver(() => {
-      if (isSearchResultsPage()) {
+      if (!isSearchResultsPage()) return;
+      const currentKey = getCurrentSearchKey();
+      const hasUnscanned =
+        currentKey !== activeSearchKey ||
+        document.querySelector(
+          `ytd-video-renderer:not([${SCANNED_ATTR}]), ytd-search yt-lockup-view-model:not([${SCANNED_ATTR}])`,
+        ) !== null;
+      if (hasUnscanned) {
         scheduleScan();
       }
     });

@@ -1,14 +1,11 @@
+import { OLLAMA_PROBE_TIMEOUT_MS, probeOllama } from '../../core/ai-router';
 import {
   clearVideoScoreCache,
+  getCachedVideoCount,
   getExtensionSettings,
   saveExtensionSettings,
 } from '../../core/cache';
-import type {
-  EngineDiagnostics,
-  GetEngineDiagnosticsMessage,
-  RescanActiveTabMessage,
-  RuntimeMessage,
-} from '../../types';
+import type { RescanActiveTabMessage, RuntimeMessage } from '../../types';
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -27,46 +24,83 @@ function showFeedback(target: HTMLElement, text: string, durationMs = 2500): voi
   }, durationMs);
 }
 
+async function checkWebGPUSupported(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !('gpu' in navigator) || !navigator.gpu) {
+    return false;
+  }
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    return Boolean(adapter);
+  } catch {
+    return false;
+  }
+}
+
 async function refreshDiagnostics(): Promise<void> {
   const statusPill = byId<HTMLSpanElement>('engine-status-pill');
-  const missingKeyBanner = byId<HTMLElement>('missing-key-banner');
+  const dataModeBanner = byId<HTMLElement>('data-mode-banner');
   const corsBox = byId<HTMLElement>('cors-warning-box');
   const corsTip = byId<HTMLDetailsElement>('ollama-cors-tip');
   const diagOllama = byId<HTMLElement>('diag-ollama');
   const diagWebllm = byId<HTMLElement>('diag-webllm');
   const diagCache = byId<HTMLElement>('diag-cache');
 
-  const msg: GetEngineDiagnosticsMessage = { type: 'GET_ENGINE_DIAGNOSTICS' };
-  const diag = (await chrome.runtime.sendMessage(msg)) as EngineDiagnostics;
+  let ollamaConnected = false;
+  let ollamaModel: string | null = null;
+  let ollamaCorsBlocked = false;
+  let webgpuReady = false;
 
-  missingKeyBanner.hidden = diag.hasApiKey;
-  corsBox.hidden = !diag.ollamaCorsBlocked;
-  if (diag.ollamaCorsBlocked) {
-    corsTip.open = true;
-  }
-  diagCache.textContent = String(diag.cachedVideoCount);
+  try {
+    const [settings, cachedCount, ollamaProbe, hasWebGPU] = await Promise.all([
+      getExtensionSettings().catch(() => null),
+      getCachedVideoCount().catch(() => 0),
+      probeOllama(fetch, OLLAMA_PROBE_TIMEOUT_MS),
+      checkWebGPUSupported(),
+    ]);
 
-  if (diag.ollamaAvailable && diag.ollamaModel) {
-    statusPill.className = 'status-pill status-ollama';
-    statusPill.textContent = `Ollama: ${diag.ollamaModel}`;
-    diagOllama.textContent = `Ollama Connected (${diag.ollamaModel})`;
-    diagWebllm.textContent = 'Standby (Ollama active)';
-  } else if (diag.webgpuSupported) {
-    statusPill.className = 'status-pill status-webllm';
-    statusPill.textContent = diag.webllmModelCached ? 'WebLLM Ready' : 'WebLLM (1st-run DL)';
-    diagOllama.textContent = diag.ollamaCorsBlocked
-      ? 'CORS Blocked (Using WebLLM Fallback)'
-      : 'Ollama Not Detected (Using WebLLM Fallback)';
-    diagWebllm.textContent = diag.webllmModelCached
-      ? 'WebGPU Ready (Cached)'
-      : 'WebGPU Ready (Needs download)';
-  } else {
-    statusPill.className = 'status-pill status-metrics';
-    statusPill.textContent = 'WebGPU Unsupported';
-    diagOllama.textContent = diag.ollamaCorsBlocked
-      ? 'CORS Blocked (403)'
-      : 'Ollama Not Detected (Metrics Fallback)';
-    diagWebllm.textContent = 'WebGPU Unsupported';
+    const hasOverrideKey = Boolean(settings?.youtubeApiKey.trim());
+    dataModeBanner.textContent = hasOverrideKey
+      ? 'Mode: YouTube Data API v3 (Override Active)'
+      : 'Mode: Keyless InnerTube (Active)';
+    dataModeBanner.className = hasOverrideKey
+      ? 'mode-box mode-override'
+      : 'mode-box mode-keyless';
+    diagCache.textContent = String(cachedCount);
+
+    ollamaConnected = ollamaProbe.available && Boolean(ollamaProbe.model);
+    ollamaModel = ollamaProbe.model;
+    ollamaCorsBlocked = ollamaProbe.corsBlocked;
+    webgpuReady = hasWebGPU;
+  } catch {
+    ollamaConnected = false;
+    ollamaModel = null;
+    webgpuReady = false;
+  } finally {
+    corsBox.hidden = !ollamaCorsBlocked;
+    if (ollamaCorsBlocked) {
+      corsTip.open = true;
+    }
+
+    if (ollamaConnected && ollamaModel) {
+      diagOllama.textContent = `Connected (${ollamaModel})`;
+    } else if (ollamaCorsBlocked) {
+      diagOllama.textContent = 'CORS blocked - see tip';
+    } else {
+      diagOllama.textContent = 'Not detected';
+    }
+
+    diagWebllm.textContent = webgpuReady ? 'Ready (WebGPU)' : 'Unsupported';
+
+    if (ollamaConnected) {
+      statusPill.className = 'status-pill status-ollama';
+      statusPill.textContent = 'Ollama Ready';
+    } else if (webgpuReady) {
+      statusPill.className = 'status-pill status-webllm';
+      statusPill.textContent = 'WebLLM Fallback';
+    } else {
+      statusPill.className = 'status-pill status-metrics';
+      statusPill.textContent = 'Metrics Only';
+    }
   }
 }
 
@@ -81,10 +115,14 @@ async function initPopup(): Promise<void> {
   const clearCacheBtn = byId<HTMLButtonElement>('clear-cache-btn');
   const diagWebllm = byId<HTMLElement>('diag-webllm');
 
-  const settings = await getExtensionSettings();
-  apiKeyInput.value = settings.youtubeApiKey;
-  candidatesSelect.value = String(settings.topCandidatesCount);
-  autoAnalyzeCheckbox.checked = settings.autoAnalyzeOnSearch;
+  try {
+    const settings = await getExtensionSettings();
+    apiKeyInput.value = settings.youtubeApiKey;
+    candidatesSelect.value = String(settings.topCandidatesCount);
+    autoAnalyzeCheckbox.checked = settings.autoAnalyzeOnSearch;
+  } catch {
+    // Keep default form values if storage read fails
+  }
 
   toggleKeyBtn.addEventListener('click', () => {
     const isHidden = apiKeyInput.type === 'password';
@@ -126,7 +164,12 @@ async function initPopup(): Promise<void> {
     }
 
     const msg: RescanActiveTabMessage = { type: 'RESCAN_ACTIVE_TAB' };
-    await chrome.tabs.sendMessage(activeTabId, msg).catch(() => undefined);
+    try {
+      await chrome.tabs.sendMessage(activeTabId, msg);
+    } catch {
+      // Tab was likely open before the extension loaded; reload it so content script attaches
+      await chrome.tabs.reload(activeTabId).catch(() => undefined);
+    }
     window.close();
   });
 
@@ -134,7 +177,7 @@ async function initPopup(): Promise<void> {
     if (message?.type === 'WEBLLM_PROGRESS') {
       const pct = Math.max(0, Math.min(100, Math.round(message.progress * 100)));
       diagWebllm.textContent =
-        pct >= 100 ? 'WebGPU Ready (Cached)' : `Downloading model: ${pct}%`;
+        pct >= 100 ? 'Ready (WebGPU)' : `Downloading model: ${pct}%`;
     }
   });
 

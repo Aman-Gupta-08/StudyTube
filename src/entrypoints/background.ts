@@ -16,7 +16,9 @@ import { buildEvaluationPrompt } from '../core/prompt-builder';
 import { selectTopCandidates } from '../core/scoring';
 import {
   fetchTop50Comments,
+  fetchTop50CommentsKeyless,
   fetchVideoStatsBatch,
+  fetchVideoStatsKeyless,
   YouTubeApiError,
 } from '../core/youtube-api';
 import type {
@@ -30,10 +32,86 @@ import type {
   OffscreenWebLLMStatusMessage,
   OffscreenWebLLMStatusResponse,
   RuntimeMessage,
+  VideoEvaluatedMessage,
   WebLLMProgressMessage,
 } from '../types';
 
 const OFFSCREEN_PAGE_PATH = '/offscreen.html';
+const KEYLESS_COMMENT_DELAY_MS = 300;
+const INNERTUBE_DNR_RULE_IDS = [1001, 1002];
+
+let dnrRuleReady = false;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Rewrites Origin/Referer on extension-initiated InnerTube requests to https://www.youtube.com
+ * so YouTube does not reject chrome-extension:// Origin with HTTP 403.
+ */
+async function ensureInnerTubeHeaderRule(): Promise<void> {
+  if (dnrRuleReady) return;
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.declarativeNetRequest?.updateDynamicRules
+  ) {
+    return;
+  }
+
+  const headerAction: chrome.declarativeNetRequest.RuleAction = {
+    type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+    requestHeaders: [
+      {
+        header: 'Origin',
+        operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+        value: 'https://www.youtube.com',
+      },
+      {
+        header: 'Referer',
+        operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+        value: 'https://www.youtube.com/',
+      },
+    ],
+  };
+
+  try {
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: INNERTUBE_DNR_RULE_IDS,
+      addRules: [
+        {
+          id: 1001,
+          priority: 1,
+          action: headerAction,
+          condition: {
+            urlFilter: '||www.youtube.com/youtubei/',
+            excludedInitiatorDomains: ['www.youtube.com', 'youtube.com', 'm.youtube.com'],
+            resourceTypes: [
+              chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+              chrome.declarativeNetRequest.ResourceType.OTHER,
+            ],
+          },
+        },
+        {
+          id: 1002,
+          priority: 1,
+          action: headerAction,
+          condition: {
+            urlFilter: '||youtubei.googleapis.com/youtubei/',
+            excludedInitiatorDomains: ['www.youtube.com', 'youtube.com', 'm.youtube.com'],
+            resourceTypes: [
+              chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+              chrome.declarativeNetRequest.ResourceType.OTHER,
+            ],
+          },
+        },
+      ],
+    });
+    dnrRuleReady = true;
+  } catch (err) {
+    console.warn('[StudyTube AI] DNR rule setup failed:', err);
+  }
+}
 
 let offscreenCreationPromise: Promise<void> | null = null;
 let inferenceQueue: Promise<unknown> = Promise.resolve();
@@ -105,20 +183,48 @@ async function inferWithOffscreenWebLLM(
     modelId,
     prompt,
   };
-  return (await chrome.runtime.sendMessage(payload)) as OffscreenWebLLMInferResponse;
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      const response = (await chrome.runtime.sendMessage(
+        payload,
+      )) as OffscreenWebLLMInferResponse;
+      if (response) {
+        return response;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('Receiving end does not exist') || attempt === 5) {
+        throw err;
+      }
+    }
+    await delay(150);
+  }
+
+  return {
+    success: false,
+    error: 'INFERENCE_ERROR',
+    errorCode: 'INFERENCE_ERROR',
+    errorMessage: 'Offscreen WebLLM document did not respond.',
+  };
 }
 
 async function getOffscreenWebLLMStatus(
   modelId: string,
 ): Promise<OffscreenWebLLMStatusResponse | null> {
   try {
-    await ensureOffscreenDocument();
+    if (!(await hasOffscreenDocument())) {
+      return null;
+    }
     const payload: OffscreenWebLLMStatusMessage = {
       target: 'offscreen-webllm',
       type: 'STATUS',
       modelId,
     };
-    return (await chrome.runtime.sendMessage(payload)) as OffscreenWebLLMStatusResponse;
+    return (await Promise.race([
+      chrome.runtime.sendMessage(payload) as Promise<OffscreenWebLLMStatusResponse>,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000)),
+    ])) as OffscreenWebLLMStatusResponse | null;
   } catch {
     return null;
   }
@@ -171,18 +277,17 @@ async function handleAnalyzeSearchVideos(
   }
 
   const apiKey = settings.youtubeApiKey.trim();
-  if (!apiKey) {
-    return {
-      success: false,
-      results: cachedHits,
-      errorCode: 'MISSING_API_KEY',
-      errorMessage: 'Add your free YouTube Data API v3 key in the StudyTube AI popup.',
-    };
-  }
+  const useKeyless = apiKey.length === 0;
 
   try {
-    // Stage 1: Approach A quantitative scoring
-    const statsList = await fetchVideoStatsBatch(uncachedIds, apiKey);
+    if (useKeyless) {
+      await ensureInnerTubeHeaderRule();
+    }
+
+    // Stage 1: Approach A quantitative scoring (Keyless InnerTube by default, or API v3 override)
+    const statsList = useKeyless
+      ? await fetchVideoStatsKeyless(uncachedIds)
+      : await fetchVideoStatsBatch(uncachedIds, apiKey);
     const topCandidates = selectTopCandidates(statsList, settings.topCandidatesCount);
     const candidateIds = topCandidates.map((item) => item.videoId);
 
@@ -190,6 +295,10 @@ async function handleAnalyzeSearchVideos(
       const candidateStatus: CandidateStatusMessage = {
         type: 'CANDIDATE_STATUS',
         candidateIds,
+        candidates: topCandidates.map((item) => ({
+          videoId: item.videoId,
+          metricScore: item.metricScore,
+        })),
       };
       chrome.tabs.sendMessage(senderTabId, candidateStatus).catch(() => undefined);
     }
@@ -204,10 +313,18 @@ async function handleAnalyzeSearchVideos(
 
     // Stage 2: Sequential single-queue execution over Top 3-5 candidates
     const newlyEvaluated: Record<string, EvaluatedVideoRecord> = {};
-    for (const candidate of topCandidates) {
+    for (let idx = 0; idx < topCandidates.length; idx += 1) {
+      const candidate = topCandidates[idx];
+      if (!candidate) continue;
+
       const record = await enqueueInference(async () => {
         try {
-          const comments = await fetchTop50Comments(candidate.videoId, apiKey);
+          if (idx > 0) {
+            await delay(KEYLESS_COMMENT_DELAY_MS);
+          }
+          const comments = useKeyless
+            ? await fetchTop50CommentsKeyless(candidate.videoId)
+            : await fetchTop50Comments(candidate.videoId, apiKey);
           const prompt = buildEvaluationPrompt(candidate, comments);
           const outcome = await evaluateCandidateWithRouter(
             {
@@ -242,6 +359,13 @@ async function handleAnalyzeSearchVideos(
         }
       });
       newlyEvaluated[record.videoId] = record;
+      if (typeof senderTabId === 'number') {
+        const updateMsg: VideoEvaluatedMessage = {
+          type: 'VIDEO_EVALUATED',
+          record,
+        };
+        chrome.tabs.sendMessage(senderTabId, updateMsg).catch(() => undefined);
+      }
     }
 
     return {
@@ -306,6 +430,13 @@ async function handleGetDiagnostics(): Promise<EngineDiagnostics> {
 }
 
 export default defineBackground(() => {
+  void ensureInnerTubeHeaderRule();
+
+  chrome.runtime.onInstalled?.addListener(() => {
+    dnrRuleReady = false;
+    void ensureInnerTubeHeaderRule();
+  });
+
   chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
     if (!message || typeof message !== 'object' || !('type' in message)) {
       return false;

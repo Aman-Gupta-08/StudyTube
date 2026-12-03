@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "wxt",
-    "build": "wxt build",
+    "build": "wxt build && rm -rf dist && mkdir -p dist && cp -R .output/chrome-mv3 dist/chrome-mv3",
     "zip": "wxt zip",
     "typecheck": "wxt prepare && tsc --noEmit",
     "test": "wxt prepare && vitest run",
@@ -14,7 +14,8 @@
     "postinstall": "wxt prepare"
   },
   "dependencies": {
-    "@mlc-ai/web-llm": "^0.2.89"
+    "@mlc-ai/web-llm": "^0.2.89",
+    "youtubei.js": "^18.3.0"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.9",

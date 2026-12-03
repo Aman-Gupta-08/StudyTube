@@ -42,7 +42,7 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
 
 export function extractYouTubeVideoIdFromCard(card: Element): string | null {
   const link = card.querySelector<HTMLAnchorElement>(
-    'a#video-title[href], a#thumbnail[href]',
+    'a#video-title[href], a#thumbnail[href], a[href*="/watch?v="], a[href*="/shorts/"]',
   );
   const href = link?.getAttribute('href');
   if (!href) return null;
@@ -61,7 +61,9 @@ export function extractYouTubeVideoIdFromCard(card: Element): string | null {
 }
 
 export function extractVideoTitleFromCard(card: Element): string {
-  const titleEl = card.querySelector<HTMLElement>('#video-title');
+  const titleEl = card.querySelector<HTMLElement>(
+    '#video-title, h3 a, .yt-lockup-metadata-view-model__title',
+  );
   return titleEl?.textContent?.replace(/\s+/g, ' ').trim() || 'YouTube Video';
 }
 
@@ -177,6 +179,7 @@ export function injectBadgeIntoCard(card: Element, badge: HTMLElement): void {
   const anchor =
     card.querySelector('#meta') ??
     card.querySelector('#title-wrapper') ??
+    card.querySelector('.yt-lockup-metadata-view-model__text-container') ??
     card.querySelector('#dismissible');
 
   if (anchor && anchor.parentElement) {
